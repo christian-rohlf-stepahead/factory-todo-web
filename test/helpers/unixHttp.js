@@ -107,9 +107,21 @@ export function createUnixFetch(socketPath) {
   };
 }
 
+// The group GET /groups answers with unless a test supplies its own list
+// (see the `groups` option below) — most existing fake-API handlers predate
+// groups and only recognize /tasks paths, so a single, stable default here
+// is what keeps them from seeing an "unexpected request" once the page
+// starts fetching groups for its add-form picker and filter chips.
+const DEFAULT_GROUPS = [{ id: 'default-group', name: 'General', isDefault: true }];
+
 // A fake "upstream" todo API: records every request it receives and replies
 // using `handler(req, body)` (`body` already parsed from JSON, or `{}`).
-export async function startFakeApi(handler) {
+// `GET /groups` is answered automatically from `groups` (default: a single
+// default "General" group) without reaching `handler`, so tests that don't
+// care about groups never need to account for it; a test exercising groups
+// directly passes its own `groups` list and still handles any group
+// mutation (POST/PATCH/DELETE) itself via `handler`.
+export async function startFakeApi(handler, { groups = DEFAULT_GROUPS } = {}) {
   const received = [];
   const { socketPath, close } = await startUnixServer(async (req, res) => {
     const chunks = [];
@@ -117,7 +129,10 @@ export async function startFakeApi(handler) {
     const text = Buffer.concat(chunks).toString('utf8');
     const body = text ? JSON.parse(text) : {};
     received.push({ method: req.method, url: req.url, body });
-    const { status, body: resBody } = await handler({ method: req.method, url: req.url, body });
+    const { status, body: resBody } =
+      req.method === 'GET' && req.url === '/groups'
+        ? { status: 200, body: groups }
+        : await handler({ method: req.method, url: req.url, body });
     if (resBody === undefined) {
       res.writeHead(status);
       res.end();

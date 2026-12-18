@@ -106,6 +106,62 @@ test('AC6: a 4xx error response from the upstream API is passed through unchange
   assert.deepEqual(res.json(), error);
 });
 
+test('Groups: GET /api/groups is forwarded to TODO_API_URL/groups and the upstream response is returned unchanged', async (t) => {
+  const groups = [{ id: 'g-general', name: 'General', isDefault: true }];
+  const api = await startFakeApi(
+    async () => {
+      throw new Error('expected GET /groups to be answered by startFakeApi itself');
+    },
+    { groups },
+  );
+  t.after(api.close);
+
+  const web = await startWebServer({ agent: api.agent });
+  t.after(web.close);
+
+  const res = await unixRequest(web.socketPath, { path: '/api/groups' });
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.json(), groups);
+});
+
+test('Groups: POST /api/groups forwards the method and body to the upstream API unchanged', async (t) => {
+  const created = { id: 'g-work', name: 'Work', isDefault: false };
+  const api = await startFakeApi(async ({ method, url, body }) => {
+    assert.equal(method, 'POST');
+    assert.equal(url, '/groups');
+    assert.deepEqual(body, { name: 'Work' });
+    return { status: 201, body: created };
+  });
+  t.after(api.close);
+
+  const web = await startWebServer({ agent: api.agent });
+  t.after(web.close);
+
+  const res = await unixRequest(web.socketPath, { method: 'POST', path: '/api/groups', body: { name: 'Work' } });
+
+  assert.equal(res.status, 201);
+  assert.deepEqual(res.json(), created);
+});
+
+test('Groups: DELETE /api/groups/:id forwards the request and passes through a 409 refusal unchanged', async (t) => {
+  const error = { error: 'Cannot delete group "Work": it still has 1 todo(s). Move them out first.' };
+  const api = await startFakeApi(async ({ method, url }) => {
+    assert.equal(method, 'DELETE');
+    assert.equal(url, '/groups/g-work');
+    return { status: 409, body: error };
+  });
+  t.after(api.close);
+
+  const web = await startWebServer({ agent: api.agent });
+  t.after(web.close);
+
+  const res = await unixRequest(web.socketPath, { method: 'DELETE', path: '/api/groups/g-work' });
+
+  assert.equal(res.status, 409);
+  assert.deepEqual(res.json(), error);
+});
+
 test('AC5: a request outside /api/ is served locally and never reaches the upstream API', async (t) => {
   const api = await startFakeApi(async () => ({ status: 200, body: [] }));
   t.after(api.close);

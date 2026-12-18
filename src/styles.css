@@ -109,6 +109,26 @@
   .badge-overdue {
     @apply border-destructive/40 bg-destructive/10 text-destructive;
   }
+
+  .badge-group {
+    @apply border-primary/30 bg-primary/5 text-foreground;
+  }
+
+  .modal-overlay {
+    @apply fixed inset-0 z-20 flex items-center justify-center bg-foreground/40 p-4;
+  }
+
+  .modal-panel {
+    @apply flex w-full max-w-md flex-col gap-4;
+  }
+
+  .group-row {
+    @apply flex flex-wrap items-center gap-2 rounded-md border border-border p-2;
+  }
+
+  .group-error {
+    @apply text-sm text-destructive;
+  }
 }
 
 /* Below a common phone width, the add form becomes a chat-style bar fixed to
