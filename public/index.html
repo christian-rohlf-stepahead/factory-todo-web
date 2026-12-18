@@ -11,6 +11,7 @@
     <div class="top-row">
       <h1 class="text-2xl font-semibold tracking-tight">Todos</h1>
       <div class="flex items-center gap-2">
+        <button type="button" id="groups-btn" class="btn-ghost">Groups</button>
         <label for="sort-select" class="text-sm font-medium text-muted-foreground">Sort by</label>
         <select id="sort-select" class="select">
           <option value="">Default</option>
@@ -26,6 +27,10 @@
         <input id="title-input" type="text" placeholder="New todo" required class="input" />
       </div>
       <div class="w-36">
+        <label for="group-select" class="label">Group</label>
+        <select id="group-select" class="select"></select>
+      </div>
+      <div class="w-36">
         <label for="due-input" class="label">Due date</label>
         <input id="due-input" type="date" class="input" />
       </div>
@@ -35,6 +40,24 @@
     <div class="flex flex-wrap items-center gap-2">
       <button type="button" id="filter-overdue" class="chip" aria-pressed="false">Overdue</button>
       <div id="tag-filters" class="flex flex-wrap items-center gap-2"></div>
+      <div id="group-filters" class="flex flex-wrap items-center gap-2"></div>
+    </div>
+
+    <div id="groups-panel" class="modal-overlay" hidden>
+      <div class="modal-panel card">
+        <div class="top-row">
+          <h2 class="text-lg font-semibold">Groups</h2>
+          <button type="button" id="close-groups-btn" class="btn-ghost">Close</button>
+        </div>
+        <div id="groups-list" class="flex flex-col gap-2"></div>
+        <form id="new-group-form" class="flex items-end gap-2">
+          <div class="flex-1">
+            <label for="new-group-name" class="label">New group</label>
+            <input id="new-group-name" type="text" placeholder="Group name" required class="input" />
+          </div>
+          <button type="submit" class="btn-primary">Add</button>
+        </form>
+      </div>
     </div>
 
     <div id="todo-list" class="todo-list">
