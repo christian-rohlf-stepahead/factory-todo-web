@@ -21,6 +21,19 @@ const knownTags = [];
 // not rip them out before their timer below does.
 const exitingIds = new Set();
 
+// Bumped by every write to `tasks` (an add, edit, delete, or a fresh
+// loadTasks() load), and compared against by loadTasks() once its GET
+// resolves. init() starts loadGroups() and loadTasks() together, and against
+// a large deployed list that GET can take a while — long enough for a user
+// to add and then delete a row before it returns. Applying that response
+// then would overwrite `tasks` with the pre-add snapshot it was issued
+// against, silently dropping the just-added (or resurrecting the
+// just-deleted) row out from under its own exit animation. Discarding a
+// response that's gone stale this way, rather than racing it against
+// whichever mutation's own render ran last, keeps the outcome the same
+// regardless of the order responses actually arrive in.
+let tasksVersion = 0;
+
 const ROW_ANIMATION_MS = 200;
 
 function reducedMotionPreferred() {
@@ -408,8 +421,14 @@ function rememberTags(list) {
 }
 
 async function loadTasks() {
+  const requestVersion = ++tasksVersion;
   const res = await fetch(tasksUrl());
-  tasks = await res.json();
+  const freshTasks = await res.json();
+  // A mutation (or a newer loadTasks() call, e.g. from a filter change)
+  // landed while this request was in flight; its own render already shows
+  // the current state, so applying this now-stale snapshot would undo it.
+  if (tasksVersion !== requestVersion) return;
+  tasks = freshTasks;
   rememberTags(tasks);
   renderFilterChips();
   renderTasks();
@@ -440,6 +459,7 @@ async function addTask(title, due, groupId) {
   });
   const created = await res.json();
   tasks.push(created);
+  tasksVersion++;
   renderTasks();
   const newLi = document.querySelector(`#todo-list li[data-id="${created.id}"]`);
   if (newLi) newLi.dataset.animate = 'enter';
@@ -453,6 +473,7 @@ async function changeGroup(id, groupId) {
   });
   const updated = await res.json();
   tasks = tasks.map((task) => (task.id === id ? updated : task));
+  tasksVersion++;
   renderTasks();
 }
 
@@ -533,6 +554,7 @@ async function changeDue(id, due) {
   });
   const updated = await res.json();
   tasks = tasks.map((task) => (task.id === id ? updated : task));
+  tasksVersion++;
   renderTasks();
 }
 
@@ -553,6 +575,7 @@ async function changeNote(id, note) {
     return;
   }
   tasks = tasks.map((task) => (task.id === id ? body : task));
+  tasksVersion++;
   if (li) clearNoteError(li);
   renderTasks();
 }
@@ -565,6 +588,7 @@ async function toggleDone(id, completed) {
   });
   const updated = await res.json();
   tasks = tasks.map((task) => (task.id === id ? updated : task));
+  tasksVersion++;
   renderTasks();
 }
 
@@ -573,6 +597,7 @@ async function deleteTask(id) {
   if (li) beginExit(li);
   await fetch(`/api/tasks/${id}`, { method: 'DELETE' });
   tasks = tasks.filter((task) => task.id !== id);
+  tasksVersion++;
   if (li) setTimeout(() => finishExit(li), rowAnimationDelay());
   else renderTasks();
 }
