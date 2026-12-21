@@ -5,6 +5,12 @@ let tasks = [];
 let sort = '';
 let tagFilter = null;
 let overdueFilter = false;
+let groupFilter = null;
+
+// The full group list (each `{ id, name, isDefault }`), kept locally and
+// updated from each mutating call's own response, the same way `tasks` is.
+let groups = [];
+let defaultGroupId = null;
 
 // Every tag ever seen in an unfiltered response, so the tag chips offered
 // don't shrink to just the active filter's own tag once one is applied.
@@ -15,6 +21,19 @@ const knownTags = [];
 // not rip them out before their timer below does.
 const exitingIds = new Set();
 
+// Bumped by every write to `tasks` (an add, edit, delete, or a fresh
+// loadTasks() load), and compared against by loadTasks() once its GET
+// resolves. init() starts loadGroups() and loadTasks() together, and against
+// a large deployed list that GET can take a while — long enough for a user
+// to add and then delete a row before it returns. Applying that response
+// then would overwrite `tasks` with the pre-add snapshot it was issued
+// against, silently dropping the just-added (or resurrecting the
+// just-deleted) row out from under its own exit animation. Discarding a
+// response that's gone stale this way, rather than racing it against
+// whichever mutation's own render ran last, keeps the outcome the same
+// regardless of the order responses actually arrive in.
+let tasksVersion = 0;
+
 const ROW_ANIMATION_MS = 200;
 
 function reducedMotionPreferred() {
@@ -24,6 +43,20 @@ function reducedMotionPreferred() {
 
 function rowAnimationDelay() {
   return reducedMotionPreferred() ? 0 : ROW_ANIMATION_MS;
+}
+
+// Below 480px (styles.css) the composer becomes a bar fixed to the bottom of
+// the screen, and the page reserves bottom padding so the list doesn't sit
+// underneath it. That reserve was a fixed guess, so it silently fell out of
+// sync — and started overlapping the last row, swallowing its clicks — once
+// the composer grew a field (the group picker) tall enough to wrap onto an
+// extra line. Measuring the composer's actual height here keeps the reserve
+// correct regardless of how many fields or lines it wraps to.
+function syncComposerSpacing() {
+  if (typeof window.matchMedia !== 'function') return;
+  const isFixedComposer = window.matchMedia('(max-width: 480px)').matches;
+  const form = document.getElementById('add-form');
+  document.body.style.paddingBottom = isFixedComposer ? `${form.offsetHeight + 16}px` : '';
 }
 
 function isOverdue(task) {
@@ -74,7 +107,10 @@ function createTaskElement(task) {
   const priorityBadge = document.createElement('span');
   priorityBadge.className = 'badge';
 
-  titleRow.append(titleSpan, priorityBadge);
+  const groupBadge = document.createElement('span');
+  groupBadge.className = 'badge badge-group';
+
+  titleRow.append(titleSpan, priorityBadge, groupBadge);
 
   const metaSpan = document.createElement('span');
   metaSpan.className = 'text-muted-foreground';
@@ -92,15 +128,31 @@ function createTaskElement(task) {
   dueEdit.className = 'due-edit input h-8 w-36 shrink-0 text-xs';
   dueEdit.addEventListener('change', () => changeDue(task.id, dueEdit.value));
 
+  const groupEdit = document.createElement('select');
+  groupEdit.className = 'group-edit select h-8 w-28 shrink-0 text-xs';
+  groupEdit.addEventListener('change', () => changeGroup(task.id, groupEdit.value));
+
   const deleteBtn = document.createElement('button');
   deleteBtn.type = 'button';
   deleteBtn.className = 'delete-btn btn-ghost';
   deleteBtn.textContent = 'Delete';
   deleteBtn.addEventListener('click', () => deleteTask(task.id));
 
-  li.append(checkbox, info, dueEdit, deleteBtn);
+  li.append(checkbox, info, groupEdit, dueEdit, deleteBtn);
 
-  li._refs = { checkbox, titleRow, titleSpan, priorityBadge, metaSpan, noteInput, dueEdit, overdueBadge: null, noteError: null };
+  li._refs = {
+    checkbox,
+    titleRow,
+    titleSpan,
+    priorityBadge,
+    groupBadge,
+    metaSpan,
+    noteInput,
+    dueEdit,
+    groupEdit,
+    overdueBadge: null,
+    noteError: null,
+  };
   applyTask(li, task);
   return li;
 }
@@ -122,6 +174,10 @@ function applyTask(li, task) {
   refs.titleSpan.textContent = task.title;
 
   refs.priorityBadge.textContent = task.priority;
+  refs.groupBadge.textContent = task.groupName;
+
+  populateGroupOptions(refs.groupEdit);
+  refs.groupEdit.value = task.groupId;
 
   if (isOverdue(task)) {
     if (!refs.overdueBadge) {
@@ -213,6 +269,107 @@ function renderFilterChips() {
 
   const overdueButton = document.getElementById('filter-overdue');
   overdueButton.setAttribute('aria-pressed', String(overdueFilter));
+
+  renderGroupFilterChips();
+}
+
+// Mirrors renderFilterChips's tag-chip handling, but sourced from `groups`
+// instead of `knownTags`, and removes a chip outright once its group no
+// longer exists (a tag never disappears the same way, so the tag chips have
+// no equivalent cleanup).
+function renderGroupFilterChips() {
+  const container = document.getElementById('group-filters');
+  const existingButtons = new Map();
+  for (const button of container.children) existingButtons.set(button.dataset.group, button);
+
+  for (const group of groups) {
+    let button = existingButtons.get(group.id);
+    if (!button) {
+      button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'chip';
+      button.dataset.group = group.id;
+      container.appendChild(button);
+    }
+    button.textContent = group.name;
+    button.setAttribute('aria-pressed', String(groupFilter === group.id));
+    existingButtons.delete(group.id);
+  }
+
+  for (const button of existingButtons.values()) button.remove();
+}
+
+// Rebuilds a <select>'s options from the current `groups` list, used both by
+// the add-form picker and by each row's move control.
+function populateGroupOptions(selectEl) {
+  selectEl.innerHTML = '';
+  for (const group of groups) {
+    const option = document.createElement('option');
+    option.value = group.id;
+    option.textContent = group.name;
+    selectEl.appendChild(option);
+  }
+}
+
+function renderAddGroupSelect() {
+  const select = document.getElementById('group-select');
+  const previous = select.value;
+  populateGroupOptions(select);
+  select.value = groups.some((group) => group.id === previous) ? previous : defaultGroupId || '';
+}
+
+function renderGroupsPanel() {
+  const container = document.getElementById('groups-list');
+  container.innerHTML = '';
+  for (const group of groups) container.appendChild(createGroupRow(group));
+}
+
+function createGroupRow(group) {
+  const row = document.createElement('div');
+  row.className = 'group-row';
+  row.dataset.groupId = group.id;
+
+  const nameLabel = document.createElement('span');
+  nameLabel.className = 'font-medium';
+  nameLabel.textContent = group.name;
+
+  const nameInput = document.createElement('input');
+  nameInput.type = 'text';
+  nameInput.className = 'group-name-input input';
+  nameInput.value = group.name;
+  nameInput.addEventListener('change', () => renameGroup(group.id, nameInput.value));
+
+  const defaultBtn = document.createElement('button');
+  defaultBtn.type = 'button';
+  defaultBtn.className = 'group-default-btn btn-ghost';
+  defaultBtn.textContent = group.isDefault ? 'Default' : 'Set default';
+  defaultBtn.setAttribute('aria-pressed', String(group.isDefault));
+  defaultBtn.addEventListener('click', () => setDefaultGroup(group.id));
+
+  const deleteBtn = document.createElement('button');
+  deleteBtn.type = 'button';
+  deleteBtn.className = 'group-delete-btn btn-ghost';
+  deleteBtn.textContent = 'Delete';
+  deleteBtn.addEventListener('click', () => deleteGroup(group.id));
+
+  row.append(nameLabel, nameInput, defaultBtn, deleteBtn);
+  return row;
+}
+
+// Shows the API's refusal message inline in the panel (AC6) rather than
+// failing silently, following the same insert/remove convention as
+// showNoteError/clearNoteError above.
+function showGroupError(message) {
+  clearGroupError();
+  const panel = document.getElementById('groups-panel');
+  const error = document.createElement('p');
+  error.className = 'group-error';
+  error.textContent = message;
+  panel.querySelector('.modal-panel').insertBefore(error, document.getElementById('new-group-form'));
+}
+
+function clearGroupError() {
+  document.querySelector('#groups-panel .group-error')?.remove();
 }
 
 // Picks where focus should land once a row currently holding it is taken
@@ -246,6 +403,7 @@ function tasksUrl() {
   if (sort) params.set('sort', sort);
   if (tagFilter) params.set('tag', tagFilter);
   if (overdueFilter) params.set('overdue', 'true');
+  if (groupFilter) params.set('group', groupFilter);
   const query = params.toString();
   return query ? `/api/tasks?${query}` : '/api/tasks';
 }
@@ -263,15 +421,37 @@ function rememberTags(list) {
 }
 
 async function loadTasks() {
+  const requestVersion = ++tasksVersion;
   const res = await fetch(tasksUrl());
-  tasks = await res.json();
+  const freshTasks = await res.json();
+  // A mutation (or a newer loadTasks() call, e.g. from a filter change)
+  // landed while this request was in flight; its own render already shows
+  // the current state, so applying this now-stale snapshot would undo it.
+  if (tasksVersion !== requestVersion) return;
+  tasks = freshTasks;
   rememberTags(tasks);
   renderFilterChips();
   renderTasks();
 }
 
-async function addTask(title, due) {
-  const payload = due ? { title, due } : { title };
+async function loadGroups() {
+  const res = await fetch('/api/groups');
+  groups = await res.json();
+  defaultGroupId = groups.find((group) => group.isDefault)?.id || null;
+  renderAddGroupSelect();
+  renderFilterChips();
+  renderGroupsPanel();
+  renderTasks();
+}
+
+async function addTask(title, due, groupId) {
+  const payload = { title };
+  if (due) payload.due = due;
+  // Omitted when the add-form's default preselection was left unchanged, so
+  // the API's own default-group assignment applies — see test/groups.test.js
+  // for why this keeps every pre-existing exact-body assertion pinning an
+  // add that doesn't touch groups.
+  if (groupId && groupId !== defaultGroupId) payload.groupId = groupId;
   const res = await fetch('/api/tasks', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -279,9 +459,91 @@ async function addTask(title, due) {
   });
   const created = await res.json();
   tasks.push(created);
+  tasksVersion++;
   renderTasks();
   const newLi = document.querySelector(`#todo-list li[data-id="${created.id}"]`);
   if (newLi) newLi.dataset.animate = 'enter';
+}
+
+async function changeGroup(id, groupId) {
+  const res = await fetch(`/api/tasks/${id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ groupId }),
+  });
+  const updated = await res.json();
+  tasks = tasks.map((task) => (task.id === id ? updated : task));
+  tasksVersion++;
+  renderTasks();
+}
+
+async function createGroup(name) {
+  const res = await fetch('/api/groups', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+  const body = await res.json();
+  if (!res.ok) {
+    showGroupError(body.error);
+    return;
+  }
+  clearGroupError();
+  groups.push(body);
+  renderAddGroupSelect();
+  renderFilterChips();
+  renderGroupsPanel();
+}
+
+async function renameGroup(id, name) {
+  const res = await fetch(`/api/groups/${id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+  const body = await res.json();
+  if (!res.ok) {
+    showGroupError(body.error);
+    return;
+  }
+  clearGroupError();
+  groups = groups.map((group) => (group.id === id ? body : group));
+  renderAddGroupSelect();
+  renderFilterChips();
+  renderGroupsPanel();
+}
+
+async function setDefaultGroup(id) {
+  const res = await fetch(`/api/groups/${id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ isDefault: true }),
+  });
+  const body = await res.json();
+  if (!res.ok) {
+    showGroupError(body.error);
+    return;
+  }
+  clearGroupError();
+  groups = groups.map((group) => ({ ...group, isDefault: group.id === id }));
+  defaultGroupId = id;
+  renderAddGroupSelect();
+  renderFilterChips();
+  renderGroupsPanel();
+}
+
+async function deleteGroup(id) {
+  const res = await fetch(`/api/groups/${id}`, { method: 'DELETE' });
+  if (!res.ok) {
+    const body = await res.json();
+    showGroupError(body.error);
+    return;
+  }
+  clearGroupError();
+  groups = groups.filter((group) => group.id !== id);
+  renderAddGroupSelect();
+  renderFilterChips();
+  renderGroupsPanel();
 }
 
 async function changeDue(id, due) {
@@ -292,6 +554,7 @@ async function changeDue(id, due) {
   });
   const updated = await res.json();
   tasks = tasks.map((task) => (task.id === id ? updated : task));
+  tasksVersion++;
   renderTasks();
 }
 
@@ -312,6 +575,7 @@ async function changeNote(id, note) {
     return;
   }
   tasks = tasks.map((task) => (task.id === id ? body : task));
+  tasksVersion++;
   if (li) clearNoteError(li);
   renderTasks();
 }
@@ -324,6 +588,7 @@ async function toggleDone(id, completed) {
   });
   const updated = await res.json();
   tasks = tasks.map((task) => (task.id === id ? updated : task));
+  tasksVersion++;
   renderTasks();
 }
 
@@ -332,12 +597,19 @@ async function deleteTask(id) {
   if (li) beginExit(li);
   await fetch(`/api/tasks/${id}`, { method: 'DELETE' });
   tasks = tasks.filter((task) => task.id !== id);
+  tasksVersion++;
   if (li) setTimeout(() => finishExit(li), rowAnimationDelay());
   else renderTasks();
 }
 
 function init() {
+  loadGroups();
   loadTasks();
+  syncComposerSpacing();
+  window.addEventListener('resize', syncComposerSpacing);
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(syncComposerSpacing).observe(document.getElementById('add-form'));
+  }
   document.getElementById('sort-select').addEventListener('change', (event) => {
     sort = event.target.value;
     loadTasks();
@@ -353,15 +625,37 @@ function init() {
     tagFilter = tagFilter === tag ? null : tag;
     loadTasks();
   });
+  document.getElementById('group-filters').addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-group]');
+    if (!button) return;
+    const { group } = button.dataset;
+    groupFilter = groupFilter === group ? null : group;
+    loadTasks();
+  });
   document.getElementById('add-form').addEventListener('submit', (event) => {
     event.preventDefault();
     const input = document.getElementById('title-input');
     const dueInput = document.getElementById('due-input');
+    const groupSelect = document.getElementById('group-select');
     const title = input.value;
     const due = dueInput.value;
+    const groupId = groupSelect.value;
     input.value = '';
     dueInput.value = '';
-    addTask(title, due);
+    addTask(title, due, groupId);
+  });
+  document.getElementById('groups-btn').addEventListener('click', () => {
+    document.getElementById('groups-panel').hidden = false;
+  });
+  document.getElementById('close-groups-btn').addEventListener('click', () => {
+    document.getElementById('groups-panel').hidden = true;
+  });
+  document.getElementById('new-group-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const input = document.getElementById('new-group-name');
+    const name = input.value;
+    input.value = '';
+    createGroup(name);
   });
 }
 
