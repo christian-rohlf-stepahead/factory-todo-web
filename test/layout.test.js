@@ -128,7 +128,8 @@ test('AC6/AC7: open overdue and high-priority todos are grouped into a needs-att
 
 test('AC3: adding a todo, with or without a due date, still appears in the list in the new layout', async (t) => {
   const createdNoDue = { id: 'new1', title: 'Buy milk', completed: false, due: null, priority: 'normal', tags: [] };
-  const createdWithDue = { id: 'new2', title: 'File taxes', completed: false, due: '2026-12-01', priority: 'normal', tags: [] };
+  const futureDue = isoDateOffset(30);
+  const createdWithDue = { id: 'new2', title: 'File taxes', completed: false, due: futureDue, priority: 'normal', tags: [] };
   const api = await startFakeApi(async ({ method, url, body }) => {
     if (method === 'GET' && url === '/tasks') return { status: 200, body: [] };
     if (method === 'POST' && url === '/tasks' && body.title === 'Buy milk') {
@@ -136,7 +137,7 @@ test('AC3: adding a todo, with or without a due date, still appears in the list 
       return { status: 201, body: createdNoDue };
     }
     if (method === 'POST' && url === '/tasks' && body.title === 'File taxes') {
-      assert.deepEqual(body, { title: 'File taxes', due: '2026-12-01' });
+      assert.deepEqual(body, { title: 'File taxes', due: futureDue });
       return { status: 201, body: createdWithDue };
     }
     throw new Error(`unexpected request: ${method} ${url}`);
@@ -164,13 +165,13 @@ test('AC3: adding a todo, with or without a due date, still appears in the list 
   );
 
   document.querySelector('#title-input').value = 'File taxes';
-  document.querySelector('#due-input').value = '2026-12-01';
+  document.querySelector('#due-input').value = futureDue;
   document.querySelector('#add-form').dispatchEvent(new dom.window.Event('submit', { cancelable: true }));
   await flush();
 
   const withDueItem = document.querySelector('#todo-list li[data-id="new2"]');
   assert.ok(withDueItem, 'expected the todo added with a due date to appear in the list');
-  assert.match(withDueItem.textContent, /2026-12-01/);
+  assert.match(withDueItem.textContent, new RegExp(futureDue));
   assert.ok(
     document.querySelector('#rest-section').querySelector('li[data-id="new2"]'),
     'expected the newly added todo (due in the future, not high-priority) to render inside the everything-else section',
@@ -178,7 +179,8 @@ test('AC3: adding a todo, with or without a due date, still appears in the list 
 });
 
 test("AC4: changing a todo's due date, toggling it done, and deleting it still work in the new layout", async (t) => {
-  let current = { id: 't1', title: 'Buy milk', completed: false, due: '2026-11-01', priority: 'normal', tags: [] };
+  const newDue = isoDateOffset(60);
+  let current = { id: 't1', title: 'Buy milk', completed: false, due: isoDateOffset(30), priority: 'normal', tags: [] };
   const api = await startFakeApi(async ({ method, url, body }) => {
     if (method === 'GET' && url === '/tasks') return { status: 200, body: [current] };
     if (method === 'PATCH' && url === '/tasks/t1') {
@@ -202,10 +204,10 @@ test("AC4: changing a todo's due date, toggling it done, and deleting it still w
 
   const dueEdit = document.querySelector('#todo-list li[data-id="t1"] input.due-edit');
   assert.ok(dueEdit, 'expected a due-date input on the todo row');
-  dueEdit.value = '2026-12-25';
+  dueEdit.value = newDue;
   dueEdit.dispatchEvent(new dom.window.Event('change'));
   await flush();
-  assert.match(document.querySelector('#todo-list li[data-id="t1"]').textContent, /2026-12-25/);
+  assert.match(document.querySelector('#todo-list li[data-id="t1"]').textContent, new RegExp(newDue));
 
   const checkbox = document.querySelector('#todo-list li[data-id="t1"] input[type="checkbox"]');
   assert.equal(checkbox.checked, false);

@@ -177,14 +177,22 @@ test("AC1: toggling a todo's done state updates only that todo's own row, leavin
   );
 });
 
+// A date `days` from today. The due dates in a test are relative to the day it
+// runs, so a todo meant to be in the future never turns overdue as time passes.
+function isoDateOffset(days) {
+  return new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
 test("AC1: changing a todo's due date updates only that todo's own row, leaving other rows' DOM elements untouched", async (t) => {
-  const task1 = { id: 't1', title: 'Buy milk', completed: false, due: '2026-11-01', priority: 'normal', tags: [] };
+  const firstDue = isoDateOffset(30);
+  const newDue = isoDateOffset(60);
+  const task1 = { id: 't1', title: 'Buy milk', completed: false, due: firstDue, priority: 'normal', tags: [] };
   const task2 = { id: 't2', title: 'Walk the dog', completed: false, due: null, priority: 'low', tags: [] };
-  const updated = { ...task1, due: '2026-12-25' };
+  const updated = { ...task1, due: newDue };
   const api = await startFakeApi(async ({ method, url, body }) => {
     if (method === 'GET' && url === '/tasks') return { status: 200, body: [task1, task2] };
     if (method === 'PATCH' && url === '/tasks/t1') {
-      assert.deepEqual(body, { due: '2026-12-25' });
+      assert.deepEqual(body, { due: newDue });
       return { status: 200, body: updated };
     }
     throw new Error(`unexpected request: ${method} ${url}`);
@@ -199,7 +207,7 @@ test("AC1: changing a todo's due date updates only that todo's own row, leaving 
   const row2Before = rowFor(document, 't2');
 
   const dueEdit = row1Before.querySelector('input.due-edit');
-  dueEdit.value = '2026-12-25';
+  dueEdit.value = newDue;
   dueEdit.dispatchEvent(new dom.window.Event('change'));
   await flush();
 
@@ -208,7 +216,7 @@ test("AC1: changing a todo's due date updates only that todo's own row, leaving 
     row1Before,
     "expected the edited todo's own row element to stay the same DOM node, updated in place",
   );
-  assert.match(rowFor(document, 't1').textContent, /2026-12-25/);
+  assert.match(rowFor(document, 't1').textContent, new RegExp(newDue));
   assert.equal(
     rowFor(document, 't2'),
     row2Before,
