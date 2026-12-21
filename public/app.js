@@ -32,6 +32,20 @@ function rowAnimationDelay() {
   return reducedMotionPreferred() ? 0 : ROW_ANIMATION_MS;
 }
 
+// Below 480px (styles.css) the composer becomes a bar fixed to the bottom of
+// the screen, and the page reserves bottom padding so the list doesn't sit
+// underneath it. That reserve was a fixed guess, so it silently fell out of
+// sync — and started overlapping the last row, swallowing its clicks — once
+// the composer grew a field (the group picker) tall enough to wrap onto an
+// extra line. Measuring the composer's actual height here keeps the reserve
+// correct regardless of how many fields or lines it wraps to.
+function syncComposerSpacing() {
+  if (typeof window.matchMedia !== 'function') return;
+  const isFixedComposer = window.matchMedia('(max-width: 480px)').matches;
+  const form = document.getElementById('add-form');
+  document.body.style.paddingBottom = isFixedComposer ? `${form.offsetHeight + 16}px` : '';
+}
+
 function isOverdue(task) {
   if (task.completed || !task.due) return false;
   return task.due < todayDate();
@@ -566,6 +580,11 @@ async function deleteTask(id) {
 function init() {
   loadGroups();
   loadTasks();
+  syncComposerSpacing();
+  window.addEventListener('resize', syncComposerSpacing);
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(syncComposerSpacing).observe(document.getElementById('add-form'));
+  }
   document.getElementById('sort-select').addEventListener('change', (event) => {
     sort = event.target.value;
     loadTasks();
