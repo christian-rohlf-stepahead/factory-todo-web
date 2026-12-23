@@ -588,6 +588,8 @@ async function renameGroup(id, name) {
   clearGroupError();
   groups = groups.map((group) => (group.id === id ? body : group));
   tasks = tasks.map((task) => (task.groupId === id ? { ...task, groupName: body.name } : task));
+  // A list fetched before the rename would bring the old name back.
+  tasksVersion++;
   renderAddGroupSelect();
   renderFilterChips();
   renderGroupsPanel();
