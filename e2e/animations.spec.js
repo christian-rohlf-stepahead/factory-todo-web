@@ -66,9 +66,20 @@ test('AC3: deleting a todo through the deployed web app fades the row out before
 
   const row = page.locator('#todo-list li', { hasText: title });
   await expect(row).toBeVisible();
+  // The row is gone a moment after its fade begins, so looking for it after the click can come too late. An observer set before the
+  // click sees the fade begin while the row is still in the list, however fast the machine is.
+  const faded = row.evaluate((li) => new Promise((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (li.getAttribute('aria-hidden') !== 'true') return;
+      observer.disconnect();
+      resolve(li.isConnected);
+    });
+    observer.observe(li, { attributes: true, attributeFilter: ['aria-hidden'] });
+    setTimeout(() => resolve(false), 5000);
+  }));
   await row.locator('button.delete-btn').click();
 
-  await expect(row).toHaveAttribute('aria-hidden', 'true');
+  expect(await faded, 'expected the row to fade while it is still in the list').toBe(true);
   await expect(page.locator('#todo-list li', { hasText: title })).toHaveCount(0, { timeout: 3000 });
 });
 
