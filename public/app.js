@@ -152,6 +152,7 @@ function createTaskElement(task) {
     groupEdit,
     overdueBadge: null,
     noteError: null,
+    moveError: null,
   };
   applyTask(li, task);
   return li;
@@ -177,6 +178,15 @@ function applyTask(li, task) {
   refs.groupBadge.textContent = task.groupName;
 
   populateGroupOptions(refs.groupEdit);
+  // A group deleted elsewhere can still be this todo's group on the page
+  // (until a reload); keep it offered so the move list never shows another
+  // group than the one on the row.
+  if (task.groupId && !groups.some((group) => group.id === task.groupId)) {
+    const option = document.createElement('option');
+    option.value = task.groupId;
+    option.textContent = task.groupName;
+    refs.groupEdit.appendChild(option);
+  }
   refs.groupEdit.value = task.groupId;
 
   if (isOverdue(task)) {
@@ -219,6 +229,52 @@ function clearNoteError(li) {
     refs.noteError.remove();
     refs.noteError = null;
   }
+}
+
+// A refused move shows the API's reason under the row, in the same style as
+// a refused note.
+function showMoveError(li, message) {
+  const refs = li._refs;
+  if (!refs.moveError) {
+    refs.moveError = document.createElement('p');
+    refs.moveError.className = 'move-error text-xs text-destructive';
+    refs.metaSpan.parentElement.append(refs.moveError);
+  }
+  refs.moveError.textContent = message;
+}
+
+function clearMoveError(li) {
+  const refs = li._refs;
+  if (refs.moveError) {
+    refs.moveError.remove();
+    refs.moveError = null;
+  }
+}
+
+// A refused add shows the API's reason by the add form.
+function showAddError(message) {
+  let error = document.getElementById('add-error');
+  if (!error) {
+    error = document.createElement('p');
+    error.id = 'add-error';
+    error.className = 'add-error w-full text-xs text-destructive';
+    document.getElementById('add-form').append(error);
+  }
+  error.textContent = message;
+}
+
+function clearAddError() {
+  document.getElementById('add-error')?.remove();
+}
+
+async function errorMessage(res) {
+  try {
+    const body = await res.json();
+    if (body && typeof body.error === 'string') return body.error;
+  } catch {
+    // Not JSON: fall through to the status line.
+  }
+  return `Request failed (${res.status})`;
 }
 
 function renderRows(listEl, rows) {
@@ -311,11 +367,14 @@ function populateGroupOptions(selectEl) {
   }
 }
 
-function renderAddGroupSelect() {
+// Keeps the person's pick across group changes, unless `selectDefault` asks
+// for the (new) default group to be selected instead.
+function renderAddGroupSelect({ selectDefault = false } = {}) {
   const select = document.getElementById('group-select');
   const previous = select.value;
   populateGroupOptions(select);
-  select.value = groups.some((group) => group.id === previous) ? previous : defaultGroupId || '';
+  const keep = !selectDefault && groups.some((group) => group.id === previous);
+  select.value = keep ? previous : defaultGroupId || '';
 }
 
 function renderGroupsPanel() {
@@ -444,6 +503,8 @@ async function loadGroups() {
   renderTasks();
 }
 
+// Resolves to whether the todo was added; on a refusal no row is added and
+// the API's reason is shown by the add form.
 async function addTask(title, due, groupId) {
   const payload = { title };
   if (due) payload.due = due;
@@ -457,12 +518,18 @@ async function addTask(title, due, groupId) {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
   });
+  if (!res.ok) {
+    showAddError(await errorMessage(res));
+    return false;
+  }
   const created = await res.json();
+  clearAddError();
   tasks.push(created);
   tasksVersion++;
   renderTasks();
   const newLi = document.querySelector(`#todo-list li[data-id="${created.id}"]`);
   if (newLi) newLi.dataset.animate = 'enter';
+  return true;
 }
 
 async function changeGroup(id, groupId) {
@@ -471,9 +538,20 @@ async function changeGroup(id, groupId) {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ groupId }),
   });
+  const li = document.querySelector(`#todo-list li[data-id="${id}"]`);
+  if (!res.ok) {
+    const message = await errorMessage(res);
+    const task = tasks.find((t) => t.id === id);
+    if (li && task) {
+      applyTask(li, task);
+      showMoveError(li, message);
+    }
+    return;
+  }
   const updated = await res.json();
   tasks = tasks.map((task) => (task.id === id ? updated : task));
   tasksVersion++;
+  if (li) clearMoveError(li);
   renderTasks();
 }
 
@@ -493,6 +571,7 @@ async function createGroup(name) {
   renderAddGroupSelect();
   renderFilterChips();
   renderGroupsPanel();
+  renderTasks();
 }
 
 async function renameGroup(id, name) {
@@ -508,9 +587,11 @@ async function renameGroup(id, name) {
   }
   clearGroupError();
   groups = groups.map((group) => (group.id === id ? body : group));
+  tasks = tasks.map((task) => (task.groupId === id ? { ...task, groupName: body.name } : task));
   renderAddGroupSelect();
   renderFilterChips();
   renderGroupsPanel();
+  renderTasks();
 }
 
 async function setDefaultGroup(id) {
@@ -527,9 +608,10 @@ async function setDefaultGroup(id) {
   clearGroupError();
   groups = groups.map((group) => ({ ...group, isDefault: group.id === id }));
   defaultGroupId = id;
-  renderAddGroupSelect();
+  renderAddGroupSelect({ selectDefault: true });
   renderFilterChips();
   renderGroupsPanel();
+  renderTasks();
 }
 
 async function deleteGroup(id) {
@@ -544,6 +626,7 @@ async function deleteGroup(id) {
   renderAddGroupSelect();
   renderFilterChips();
   renderGroupsPanel();
+  renderTasks();
 }
 
 async function changeDue(id, due) {
@@ -642,7 +725,13 @@ function init() {
     const groupId = groupSelect.value;
     input.value = '';
     dueInput.value = '';
-    addTask(title, due, groupId);
+    addTask(title, due, groupId).then((added) => {
+      // Give a refused title (and date) back, unless something new was
+      // typed meanwhile.
+      if (added || input.value !== '') return;
+      input.value = title;
+      if (dueInput.value === '') dueInput.value = due;
+    });
   });
   document.getElementById('groups-btn').addEventListener('click', () => {
     document.getElementById('groups-panel').hidden = false;
