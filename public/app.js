@@ -36,6 +36,106 @@ let tasksVersion = 0;
 
 const ROW_ANIMATION_MS = 200;
 
+// A todo's optional colour (I-27): the API's `color` is one of these values,
+// or null for no colour. The empty value stands for "None" in the palette.
+const COLOURS = [
+  { value: '', name: 'None' },
+  { value: 'red', name: 'Red' },
+  { value: 'orange', name: 'Orange' },
+  { value: 'yellow', name: 'Yellow' },
+  { value: 'green', name: 'Green' },
+  { value: 'blue', name: 'Blue' },
+  { value: 'purple', name: 'Purple' },
+];
+
+// The colour picked in the add form; '' until someone picks one.
+let addColour = '';
+
+function colourName(value) {
+  return (COLOURS.find((colour) => colour.value === (value || '')) || COLOURS[0]).name;
+}
+
+// Shows `value` on a round colour button: filled with the colour, or an
+// empty dashed circle for none, and named for hover and screen readers.
+function setColourButton(button, value) {
+  button.dataset.colour = value || '';
+  const label = `Colour: ${colourName(value)}`;
+  button.setAttribute('aria-label', label);
+  button.title = label;
+}
+
+// One palette serves every colour button. `onPick` gets the picked value
+// ('' for none); clicking anywhere else, or Escape, closes it unchanged.
+let paletteAnchor = null;
+let paletteOnPick = null;
+
+function paletteElement() {
+  const palette = document.getElementById('colour-palette');
+  if (!palette.children.length) {
+    for (const colour of COLOURS) {
+      const swatch = document.createElement('button');
+      swatch.type = 'button';
+      swatch.className = 'colour-swatch';
+      swatch.dataset.colour = colour.value;
+      swatch.title = colour.name;
+      swatch.setAttribute('aria-label', colour.name);
+      swatch.addEventListener('click', () => {
+        const onPick = paletteOnPick;
+        closePalette();
+        onPick?.(colour.value);
+      });
+      palette.appendChild(swatch);
+    }
+  }
+  return palette;
+}
+
+function openPalette(anchor, current, onPick) {
+  const palette = paletteElement();
+  if (paletteAnchor === anchor) {
+    closePalette();
+    return;
+  }
+  closePalette();
+  paletteAnchor = anchor;
+  paletteOnPick = onPick;
+  anchor.setAttribute('aria-expanded', 'true');
+  for (const swatch of palette.children) {
+    swatch.setAttribute('aria-pressed', String(swatch.dataset.colour === (current || '')));
+  }
+  palette.hidden = false;
+  positionPalette();
+}
+
+// Keeps the palette next to its button and wholly on screen: below the
+// button when there is room, above it otherwise (the phone composer sits at
+// the bottom of the screen), and never past either side.
+function positionPalette() {
+  if (!paletteAnchor) return;
+  const palette = document.getElementById('colour-palette');
+  const margin = 8;
+  const rect = paletteAnchor.getBoundingClientRect();
+  const width = palette.offsetWidth;
+  const height = palette.offsetHeight;
+  const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+  const viewportHeight = window.innerHeight;
+  let top = rect.bottom + margin;
+  if (top + height > viewportHeight - margin && rect.top - margin - height >= margin) {
+    top = rect.top - margin - height;
+  }
+  const left = Math.max(margin, Math.min(rect.left + rect.width / 2 - width / 2, viewportWidth - width - margin));
+  palette.style.top = `${Math.max(margin, top)}px`;
+  palette.style.left = `${left}px`;
+}
+
+function closePalette() {
+  const palette = document.getElementById('colour-palette');
+  if (palette) palette.hidden = true;
+  paletteAnchor?.setAttribute('aria-expanded', 'false');
+  paletteAnchor = null;
+  paletteOnPick = null;
+}
+
 function reducedMotionPreferred() {
   return typeof window.matchMedia === 'function'
     && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -132,13 +232,23 @@ function createTaskElement(task) {
   groupEdit.className = 'group-edit select h-8 w-28 shrink-0 text-xs';
   groupEdit.addEventListener('change', () => changeGroup(task.id, groupEdit.value));
 
+  const colourBtn = document.createElement('button');
+  colourBtn.type = 'button';
+  colourBtn.className = 'colour-btn colour-edit';
+  colourBtn.setAttribute('aria-haspopup', 'true');
+  colourBtn.setAttribute('aria-expanded', 'false');
+  colourBtn.addEventListener('click', () => {
+    const current = tasks.find((t) => t.id === task.id)?.color;
+    openPalette(colourBtn, current, (value) => changeColour(task.id, value));
+  });
+
   const deleteBtn = document.createElement('button');
   deleteBtn.type = 'button';
   deleteBtn.className = 'delete-btn btn-ghost';
   deleteBtn.textContent = 'Delete';
   deleteBtn.addEventListener('click', () => deleteTask(task.id));
 
-  li.append(checkbox, info, groupEdit, dueEdit, deleteBtn);
+  li.append(checkbox, info, colourBtn, groupEdit, dueEdit, deleteBtn);
 
   li._refs = {
     checkbox,
@@ -150,6 +260,7 @@ function createTaskElement(task) {
     noteInput,
     dueEdit,
     groupEdit,
+    colourBtn,
     overdueBadge: null,
     noteError: null,
     moveError: null,
@@ -166,6 +277,9 @@ function applyTask(li, task) {
   // entrance animation on a row that only just finished it.
   delete li.dataset.animate;
   li.classList.toggle('overdue', isOverdue(task));
+  if (task.color) li.dataset.colour = task.color;
+  else delete li.dataset.colour;
+  setColourButton(refs.colourBtn, task.color);
 
   refs.checkbox.checked = task.completed;
 
@@ -505,9 +619,10 @@ async function loadGroups() {
 
 // Resolves to whether the todo was added; on a refusal no row is added and
 // the API's reason is shown by the add form.
-async function addTask(title, due, groupId) {
+async function addTask(title, due, groupId, colour) {
   const payload = { title };
   if (due) payload.due = due;
+  if (colour) payload.color = colour;
   // Omitted when the add-form's default preselection was left unchanged, so
   // the API's own default-group assignment applies — see test/groups.test.js
   // for why this keeps every pre-existing exact-body assertion pinning an
@@ -553,6 +668,29 @@ async function changeGroup(id, groupId) {
   tasksVersion++;
   if (li) clearMoveError(li);
   renderTasks();
+}
+
+async function changeColour(id, colour) {
+  const res = await fetch(`/api/tasks/${id}`, {
+    method: 'PATCH',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ color: colour || null }),
+  });
+  const li = document.querySelector(`#todo-list li[data-id="${id}"]`);
+  if (!res.ok) {
+    if (li) showMoveError(li, await errorMessage(res));
+    return;
+  }
+  const updated = await res.json();
+  tasks = tasks.map((task) => (task.id === id ? updated : task));
+  tasksVersion++;
+  if (li) clearMoveError(li);
+  renderTasks();
+}
+
+function setAddColour(value) {
+  addColour = value || '';
+  setColourButton(document.getElementById('add-colour-btn'), addColour);
 }
 
 async function createGroup(name) {
@@ -725,16 +863,39 @@ function init() {
     const title = input.value;
     const due = dueInput.value;
     const groupId = groupSelect.value;
+    const colour = addColour;
     input.value = '';
     dueInput.value = '';
-    addTask(title, due, groupId).then((added) => {
-      // Give a refused title (and date) back, unless something new was
-      // typed meanwhile.
+    setAddColour('');
+    addTask(title, due, groupId, colour).then((added) => {
+      // Give a refused title (and date and colour) back, unless something
+      // new was typed meanwhile.
       if (added || input.value !== '') return;
       input.value = title;
       if (dueInput.value === '') dueInput.value = due;
+      if (addColour === '') setAddColour(colour);
     });
   });
+  const addColourBtn = document.getElementById('add-colour-btn');
+  addColourBtn.addEventListener('click', () => {
+    openPalette(addColourBtn, addColour, setAddColour);
+  });
+  // A press anywhere outside the open palette (and its own button, which
+  // toggles it) closes it without changing anything.
+  document.addEventListener('pointerdown', (event) => {
+    if (!paletteAnchor) return;
+    const palette = document.getElementById('colour-palette');
+    if (palette.contains(event.target) || paletteAnchor.contains(event.target)) return;
+    closePalette();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape' || !paletteAnchor) return;
+    const anchor = paletteAnchor;
+    closePalette();
+    anchor.focus();
+  });
+  window.addEventListener('resize', positionPalette);
+  window.addEventListener('scroll', positionPalette, true);
   document.getElementById('groups-btn').addEventListener('click', () => {
     document.getElementById('groups-panel').hidden = false;
   });
