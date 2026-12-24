@@ -34,6 +34,12 @@
         <label for="due-input" class="label">Due date</label>
         <input id="due-input" type="date" class="input" />
       </div>
+      <div>
+        <label for="add-colour-btn" class="label">Colour</label>
+        <div class="flex h-9 items-center">
+          <button type="button" id="add-colour-btn" class="colour-btn" data-colour="" aria-haspopup="true" aria-expanded="false" aria-label="Colour: None" title="Colour: None"></button>
+        </div>
+      </div>
       <button type="submit" class="btn-primary">Add</button>
     </form>
 
@@ -71,6 +77,7 @@
       </section>
     </div>
   </main>
+  <div id="colour-palette" class="colour-palette" role="group" aria-label="Colour" hidden></div>
   <script src="/app.js"></script>
 </body>
 </html>
