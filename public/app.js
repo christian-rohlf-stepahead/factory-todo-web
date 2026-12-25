@@ -541,6 +541,16 @@ function showGroupError(message) {
   panel.querySelector('.modal-panel').insertBefore(error, document.getElementById('new-group-form'));
 }
 
+// Escape closes the panel exactly as its Close button does: clicking Close
+// takes focus out of a group's name field first, which saves a typed rename
+// via its change event, so blur it here too. Text in New group is left
+// unsubmitted either way.
+function closeGroupsPanel() {
+  const panel = document.getElementById('groups-panel');
+  if (panel.contains(document.activeElement)) document.activeElement.blur();
+  panel.hidden = true;
+}
+
 function clearGroupError() {
   document.querySelector('#groups-panel .group-error')?.remove();
 }
@@ -889,19 +899,21 @@ function init() {
     closePalette();
   });
   document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || !paletteAnchor) return;
-    const anchor = paletteAnchor;
-    closePalette();
-    anchor.focus();
+    if (event.key !== 'Escape') return;
+    if (paletteAnchor) {
+      const anchor = paletteAnchor;
+      closePalette();
+      anchor.focus();
+      return;
+    }
+    if (!document.getElementById('groups-panel').hidden) closeGroupsPanel();
   });
   window.addEventListener('resize', positionPalette);
   window.addEventListener('scroll', positionPalette, true);
   document.getElementById('groups-btn').addEventListener('click', () => {
     document.getElementById('groups-panel').hidden = false;
   });
-  document.getElementById('close-groups-btn').addEventListener('click', () => {
-    document.getElementById('groups-panel').hidden = true;
-  });
+  document.getElementById('close-groups-btn').addEventListener('click', closeGroupsPanel);
   document.getElementById('new-group-form').addEventListener('submit', (event) => {
     event.preventDefault();
     const input = document.getElementById('new-group-name');

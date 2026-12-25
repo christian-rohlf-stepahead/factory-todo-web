@@ -200,8 +200,21 @@
     @apply fixed inset-0 z-20 flex items-center justify-center bg-foreground/40 p-4;
   }
 
+  /* Never taller than the overlay's padded box, i.e. the window less its
+     margin; when the content would be taller, only .groups-list scrolls and
+     the title, Close button, error and New group form stay put (I-28). */
   .modal-panel {
-    @apply flex w-full max-w-md flex-col gap-4;
+    @apply flex max-h-full w-full max-w-md min-w-0 flex-col gap-4;
+  }
+
+  .modal-panel > * {
+    @apply shrink-0;
+  }
+
+  /* Negative margin plus equal padding leaves its size unchanged while
+     keeping focus rings and row borders from being clipped by the scroll. */
+  .modal-panel > .groups-list {
+    @apply -m-1 flex min-h-0 shrink flex-col gap-2 overflow-y-auto p-1;
   }
 
   .group-row {
